@@ -486,7 +486,7 @@ onMounted(() => {
         <span class="environment-pill"><span class="status-dot"></span>本地测试工作区</span>
         <span class="version-tag">BETA · 0.1</span>
       </div>
-      <div v-if="desktopWindow" class="window-controls">
+      <div v-if="desktopWindow" class="window-controls" @dblclick.stop>
         <button class="window-control" type="button" title="最小化" aria-label="最小化" @click="minimiseWindow">
           <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 5.5h5.6" /></svg>
         </button>
