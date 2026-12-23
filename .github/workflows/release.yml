@@ -44,6 +44,8 @@ jobs:
 
       - name: Regenerate Windows icon resource
         # 从 build/icon.ico 重新生成 .syso，保证仓库中的 syso 与图标源文件始终一致。
+        # windows runner 默认是 PowerShell，这里用 bash 执行以免 $(...) 被当成 PowerShell 表达式。
+        shell: bash
         run: |
           go install github.com/akavel/rsrc@v0.10.2
           "$(go env GOPATH)/bin/rsrc" -ico build/icon.ico -o cmd/desktop/rsrc_windows_amd64.syso
