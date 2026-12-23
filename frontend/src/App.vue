@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { desktopRuntime } from './utils/desktopWindow'
 import { groupedResultsCSV, groupedResultsRows } from './utils/groupedCsv'
 
 type Operation = 'get' | 'getnext' | 'walk' | 'set'
@@ -68,6 +69,8 @@ const errorMessage = ref('')
 const filterText = ref('')
 const busy = ref(false)
 const importing = ref(false)
+const desktopWindow = ref(desktopRuntime())
+const windowMaximised = ref(false)
 let pollCancelled = false
 let trapPollTimer = 0
 
@@ -435,11 +438,37 @@ function formatTime(value: string) {
   return new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+function syncWindowState() {
+  windowMaximised.value = desktopWindow.value?.WindowIsMaximised?.() ?? false
+}
+
+function minimiseWindow() {
+  desktopWindow.value?.WindowMinimise?.()
+}
+
+function toggleMaximiseWindow() {
+  if (!desktopWindow.value) return
+  desktopWindow.value.WindowToggleMaximise?.()
+  window.setTimeout(syncWindowState, 60)
+}
+
+function closeWindow() {
+  desktopWindow.value?.Quit?.()
+}
+
 onUnmounted(() => {
   pollCancelled = true
   window.clearInterval(trapPollTimer)
+  window.removeEventListener('resize', syncWindowState)
 })
 onMounted(() => {
+  // The Wails runtime is injected before the app bundle, but re-check once in
+  // case the desktop bridge appears later than the first render.
+  if (!desktopWindow.value) desktopWindow.value = desktopRuntime()
+  if (desktopWindow.value) {
+    syncWindowState()
+    window.addEventListener('resize', syncWindowState)
+  }
   request<{ setAllowed: boolean }>('/api/health').then((health) => { serverSetAllowed.value = health.setAllowed }).catch(() => {})
   void refreshTraps()
   trapPollTimer = window.setInterval(() => { void refreshTraps() }, 2000)
@@ -448,7 +477,7 @@ onMounted(() => {
 
 <template>
   <div class="app-shell">
-    <header class="topbar">
+    <header class="topbar" :class="{ 'topbar-desktop': !!desktopWindow }" @dblclick="toggleMaximiseWindow">
       <a class="brand" href="#" aria-label="SNMP Desk 首页">
         <img class="brand-mark" src="/snmpdesk-icon.svg" alt="" />
         <span>SNMP<span class="brand-light">DESK</span></span>
@@ -456,6 +485,18 @@ onMounted(() => {
       <div class="topbar-right">
         <span class="environment-pill"><span class="status-dot"></span>本地测试工作区</span>
         <span class="version-tag">BETA · 0.1</span>
+      </div>
+      <div v-if="desktopWindow" class="window-controls">
+        <button class="window-control" type="button" title="最小化" aria-label="最小化" @click="minimiseWindow">
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 5.5h5.6" /></svg>
+        </button>
+        <button class="window-control" type="button" :title="windowMaximised ? '还原' : '最大化'" :aria-label="windowMaximised ? '还原' : '最大化'" @click="toggleMaximiseWindow">
+          <svg v-if="windowMaximised" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.1 3.1V2.2h4.7v4.7H6.9" /><rect x="2.2" y="3.1" width="4.7" height="4.7" /></svg>
+          <svg v-else viewBox="0 0 10 10" aria-hidden="true"><rect x="2.2" y="2.2" width="5.6" height="5.6" /></svg>
+        </button>
+        <button class="window-control window-control-close" type="button" title="关闭" aria-label="关闭" @click="closeWindow">
+          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" /></svg>
+        </button>
       </div>
     </header>
 

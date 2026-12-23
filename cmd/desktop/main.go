@@ -56,6 +56,7 @@ func main() {
 		Height:           960,
 		MinWidth:         1000,
 		MinHeight:        700,
+		Frameless:        true,
 		BackgroundColour: options.NewRGB(244, 246, 251),
 		AssetServer:      &assetserver.Options{Handler: httpapi.NewHandler(manager, "", assets, history)},
 		OnShutdown:       func(context.Context) { manager.Close() },

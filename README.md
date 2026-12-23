@@ -34,7 +34,7 @@ SNMP Desk 是一款面向**明确授权设备清单**的 Go + Vue 3 SNMP 测试�
 
 前端热更新开发时，先在一个终端于项目根目录运行 `go run .`；再在另一个终端进入 `frontend` 执行 `npm run dev`。Vite 会将 `/api` 请求代理到本机 Go API。
 
-Windows 桌面端：开发调试可执行 `go run ./cmd/desktop`。正式打包使用 `go build -tags production -ldflags "-H=windowsgui" -o SNMPDesk.exe ./cmd/desktop`；`windowsgui` 子系统让程序直接显示 Wails 窗口、不额外弹出 CMD 控制台。不要省略 `production` 标签，否则会触发 Wails 的构建保护提示。Wails WebView2 环境需在目标 Windows 设备上验证。
+Windows 桌面端：开发调试可执行 `go run ./cmd/desktop`。正式打包使用 `go build -tags production -ldflags "-H=windowsgui" -o SNMPDesk.exe ./cmd/desktop`；`windowsgui` 子系统让程序直接显示 Wails 窗口、不额外弹出 CMD 控制台。不要省略 `production` 标签，否则会触发 Wails 的构建保护提示。桌面窗口为无边框模式：隐藏 Windows 默认标题栏，由应用顶部的品牌栏提供拖动、双击最大化，以及最小化/最大化/关闭按钮；浏览器版本不显示这些按钮。Wails WebView2 环境需在目标 Windows 设备上验证。
 
 ## Docker Web 部署
 

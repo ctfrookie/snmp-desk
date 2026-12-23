@@ -20,7 +20,15 @@ button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .46; }
 
 .app-shell { min-height: 100vh; background: #f4f6fb; }
-.topbar { height: 66px; padding: 0 max(28px, calc((100% - 1440px) / 2)); display: flex; align-items: center; justify-content: space-between; background: #fff; border-bottom: 1px solid #e8ecf3; }
+.topbar { position: relative; height: 66px; padding: 0 max(28px, calc((100% - 1440px) / 2)); display: flex; align-items: center; justify-content: space-between; background: #fff; border-bottom: 1px solid #e8ecf3; user-select: none; }
+.topbar-desktop { --wails-draggable: drag; padding-right: 152px; }
+.window-controls { position: absolute; top: 0; right: 0; height: 100%; display: flex; }
+.window-control { width: 46px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: #5d6b84; --wails-draggable: no-drag; transition: background .12s, color .12s; }
+.window-control svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+.window-control:hover { background: #eef1f7; color: #17243b; }
+.window-control:active { background: #e3e8f2; }
+.window-control-close:hover { background: #e81123; color: #fff; }
+.window-control-close:active { background: #c50f1f; color: #fff; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: #17243b; text-decoration: none; font: 800 15px/1 'Manrope', sans-serif; letter-spacing: .45px; }
 .brand-mark { width: 31px; height: 31px; display: block; border-radius: 9px; box-shadow: 0 4px 10px #4268ef35; }
 .brand-light { margin-left: 3px; color: #73809a; font-weight: 600; }
