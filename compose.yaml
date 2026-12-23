@@ -1,0 +1,27 @@
+services:
+  snmpdesk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: snmpdesk:local
+    container_name: snmpdesk
+    restart: unless-stopped
+    environment:
+      SNMPTEST_ADDR: 0.0.0.0:8080
+      SNMPTEST_TOKEN: ${SNMPTEST_TOKEN:?Set a strong SNMPTEST_TOKEN in .env}
+      SNMPTEST_DB_PATH: /data/history.sqlite
+      SNMPTEST_ALLOW_SET: ${SNMPTEST_ALLOW_SET:-false}
+    ports:
+      - "127.0.0.1:8080:8080/tcp"
+      - "127.0.0.1:1162:1162/udp"
+    # The service sends queries to explicitly configured targets and listens for
+    # v1/v2c Trap/Inform on high UDP port 1162 when explicitly started in the UI.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - snmpdesk-data:/data
+
+volumes:
+  snmpdesk-data:

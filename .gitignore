@@ -1,0 +1,8 @@
+.env
+*.exe
+*.test
+coverage.out
+frontend/node_modules/
+frontend/dist/assets/
+internal/desktopassets/assets/*
+!internal/desktopassets/assets/index.html
