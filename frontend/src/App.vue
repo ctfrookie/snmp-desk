@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { desktopRuntime } from './utils/desktopWindow'
+import { pickBrowserFiles, pickDesktopImportFiles, type DesktopImportKind } from './utils/desktopFiles'
 import { groupedResultsCSV, groupedResultsRows } from './utils/groupedCsv'
 import { mibEntriesToOidRows, parseMibTexts } from './utils/mibParser'
 import { exportOidCSV, exportOidRows, isValidOid, mergeOidEntries, parseOidRows, parseOidText, type OidEntry } from './utils/oidList'
@@ -36,6 +37,11 @@ type HistoryEntry = Omit<Job, 'results'>
 type AuditEntry = { action: string; target: string; oid: string; valueType: string; status: string; createdAt: string }
 type TrapEvent = { id: number; source: string; version: string; pduType: string; receivedAt: string; variables: Array<{ oid: string; type: string; value: string }> }
 type TrapStatus = { running: boolean; bind: string; version: string; community?: string; count: number; dropped: number; error?: string }
+type PingResult = { host: string; reachable: boolean; rttMs?: number; error?: string }
+type PingReport = { results: PingResult[]; total: number; reachable: number; unreachable: number; timeoutMs: number }
+
+const MAX_PING_TARGETS = 1024
+const OID_PICKER_PAGE_SIZE = 50
 
 type OidRow = OidEntry & { id: number }
 
@@ -74,6 +80,13 @@ const token = ref(sessionStorage.getItem('snmpdesk-token') ?? '')
 const job = ref<Job | null>(null)
 const activeJobId = ref('')
 const results = ref<ResultRow[]>([])
+const pingResults = ref<PingResult[]>([])
+const pinging = ref(false)
+const pingNotice = ref('')
+const oidPickerOpen = ref(false)
+const oidPickerSearch = ref('')
+const oidPickerPage = ref(1)
+const oidPickerSelection = ref<Set<number>>(new Set())
 const historyItems = ref<HistoryEntry[]>([])
 const auditEntries = ref<AuditEntry[]>([])
 const trapStatus = ref<TrapStatus>({ running: false, bind: '', version: 'v1/v2c', count: 0, dropped: 0 })
@@ -93,6 +106,7 @@ const desktopWindow = ref(desktopRuntime())
 const windowMaximised = ref(false)
 let pollCancelled = false
 let trapPollTimer = 0
+let pingAbortController: AbortController | null = null
 
 const hosts = computed(() => [...new Set(hostsText.value.split(/\r?\n/).map((value) => value.trim()).filter((value) => value && !value.startsWith('#')))])
 const maxTargets = 10000
@@ -134,14 +148,53 @@ const visibleResults = computed(() => {
 const effectivePageSize = computed(() => pageSizeMode.value === 'custom' ? normalizePageSize(customPageSize.value, 20) : Number(pageSizeMode.value))
 const resultPage = computed(() => paginate(visibleResults.value, currentPage.value, effectivePageSize.value))
 const pagedResults = computed(() => resultPage.value.items)
-const targetSummaries = computed(() => summarizeTargets(results.value))
+const targetSummaries = computed(() => summarizeTargets(results.value, pingResults.value))
 const displayedTargets = computed(() => targetSummaries.value.slice(0, 300))
 const reachableTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'reachable').length)
 const unreachableTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'unreachable').length)
-const errorTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'error').length)
+const uncheckedTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'unchecked').length)
+const hasPingResults = computed(() => pingResults.value.length > 0)
+const networkReachTotal = computed(() => targetSummaries.value.length || targetPreview.value || hosts.value.length)
+const networkReachNote = computed(() => {
+  const total = networkReachTotal.value
+  if (!total) return '请先填写目标设备'
+  if (!hasPingResults.value) return `未执行 ICMP Ping · 共 ${total} 个 IP`
+  if (unreachableTargetCount.value === 0 && uncheckedTargetCount.value === 0) return `全部 ${total} 个 IP 可达`
+  return `不通 ${unreachableTargetCount.value} · 未 Ping ${uncheckedTargetCount.value} · 共 ${total} 个`
+})
+const networkReachClass = computed(() => {
+  if (!hasPingResults.value) return ''
+  if (unreachableTargetCount.value > 0) return 'metric-red'
+  if (uncheckedTargetCount.value === 0) return 'metric-green'
+  return ''
+})
+const oidPickerSelectedCount = computed(() => oidEntries.value.filter((entry) => oidPickerSelection.value.has(entry.id)).length)
+const filteredPickerEntries = computed(() => {
+  const search = oidPickerSearch.value.trim().toLowerCase()
+  if (!search) return oidEntries.value
+  return oidEntries.value.filter((entry) => [entry.oid, entry.note].some((value) => value.toLowerCase().includes(search)))
+})
+const oidPickerPageCount = computed(() => Math.max(1, Math.ceil(filteredPickerEntries.value.length / OID_PICKER_PAGE_SIZE)))
+const oidPickerPagedEntries = computed(() => {
+  const page = Math.min(Math.max(1, oidPickerPage.value), oidPickerPageCount.value)
+  const start = (page - 1) * OID_PICKER_PAGE_SIZE
+  return filteredPickerEntries.value.slice(start, start + OID_PICKER_PAGE_SIZE)
+})
+const oidPickerRangeText = computed(() => {
+  if (!filteredPickerEntries.value.length) return '共 0 项'
+  const page = Math.min(Math.max(1, oidPickerPage.value), oidPickerPageCount.value)
+  const start = (page - 1) * OID_PICKER_PAGE_SIZE + 1
+  const end = Math.min(page * OID_PICKER_PAGE_SIZE, filteredPickerEntries.value.length)
+  return `第 ${start}–${end} 项 / 共 ${filteredPickerEntries.value.length} 项`
+})
 const isRunning = computed(() => busy.value && !!activeJobId.value)
+const pingTimeoutMs = computed(() => Math.min(5000, Math.max(250, Math.round(Number(timeoutMs.value) || 0) || 1000)))
 
 watch([filterText, effectivePageSize, results], () => { currentPage.value = 1 })
+watch([oidPickerSearch, oidPickerOpen], () => { oidPickerPage.value = 1 })
+watch(hosts, () => {
+  if (!pinging.value) pingResults.value = []
+})
 
 function headers(json = false): HeadersInit {
   const result: Record<string, string> = {}
@@ -416,12 +469,20 @@ async function clearTraps() {
   await refreshTraps()
 }
 
-async function importTargets(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  importing.value = true
+async function pickImportFiles(kind: DesktopImportKind, accept: string, multiple = false): Promise<File[]> {
+  const desktopFiles = await pickDesktopImportFiles(kind)
+  if (desktopFiles !== undefined) return desktopFiles
+  return pickBrowserFiles(accept, multiple)
+}
+
+async function importTargets() {
+  if (importing.value || busy.value) return
+  errorMessage.value = ''
   try {
+    const files = await pickImportFiles('targets', '.csv,.txt,.tsv,.xlsx')
+    const file = files[0]
+    if (!file) return
+    importing.value = true
     if (file.size > 10 * 1024 * 1024) throw new Error('导入文件不能超过 10 MB。')
     let rows: string[]
     if (file.name.toLowerCase().endsWith('.xlsx')) {
@@ -446,7 +507,6 @@ async function importTargets(event: Event) {
     errorMessage.value = error instanceof Error ? error.message : '无法读取导入文件。'
   } finally {
     importing.value = false
-    input.value = ''
   }
 }
 
@@ -489,14 +549,15 @@ async function readOidFile(file: File): Promise<OidEntry[]> {
   return parseOidText(await file.text()).entries
 }
 
-async function importOids(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  importingOids.value = true
+async function importOids() {
+  if (importingOids.value || busy.value) return
   errorMessage.value = ''
   oidNotice.value = ''
   try {
+    const files = await pickImportFiles('oids', '.csv,.txt,.tsv,.xlsx')
+    const file = files[0]
+    if (!file) return
+    importingOids.value = true
     if (file.size > 10 * 1024 * 1024) throw new Error('OID 导入文件不能超过 10 MB。')
     const entries = await readOidFile(file)
     if (!entries.length) throw new Error('文件中没有可用的数字 OID（支持列：OID、备注、启用）。')
@@ -506,18 +567,17 @@ async function importOids(event: Event) {
     errorMessage.value = error instanceof Error ? error.message : '无法读取 OID 文件。'
   } finally {
     importingOids.value = false
-    input.value = ''
   }
 }
 
-async function importMibs(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = [...(input.files ?? [])]
-  if (!files.length) return
-  importingMib.value = true
+async function importMibs() {
+  if (importingMib.value || busy.value) return
   errorMessage.value = ''
   oidNotice.value = ''
   try {
+    const files = await pickImportFiles('mib', '.mib,.txt,.my,.smi', true)
+    if (!files.length) return
+    importingMib.value = true
     if (files.length > 20) throw new Error('一次最多导入 20 个 MIB 文件。')
     let totalBytes = 0
     const texts: string[] = []
@@ -535,8 +595,91 @@ async function importMibs(event: Event) {
     errorMessage.value = error instanceof Error ? error.message : '无法解析 MIB 文件。'
   } finally {
     importingMib.value = false
-    input.value = ''
   }
+}
+
+function openOidPicker() {
+  oidPickerSearch.value = ''
+  oidPickerPage.value = 1
+  oidPickerSelection.value = new Set(oidEntries.value.filter((entry) => entry.enabled).map((entry) => entry.id))
+  oidPickerOpen.value = true
+}
+
+function closeOidPicker() {
+  oidPickerOpen.value = false
+}
+
+function toggleOidPickerEntry(id: number) {
+  const next = new Set(oidPickerSelection.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  oidPickerSelection.value = next
+}
+
+function selectAllFilteredPickerEntries() {
+  const next = new Set(oidPickerSelection.value)
+  filteredPickerEntries.value.forEach((entry) => next.add(entry.id))
+  oidPickerSelection.value = next
+}
+
+function clearPickerSelection() {
+  oidPickerSelection.value = new Set()
+}
+
+function confirmOidPicker() {
+  const selected = oidPickerSelection.value
+  oidEntries.value.forEach((entry) => { entry.enabled = selected.has(entry.id) })
+  oidPickerOpen.value = false
+}
+
+function moveOidPickerPage(delta: number) {
+  oidPickerPage.value = Math.min(Math.max(1, oidPickerPage.value + delta), oidPickerPageCount.value)
+}
+
+async function startPing() {
+  errorMessage.value = ''
+  pingNotice.value = ''
+  if (!hosts.value.length) {
+    errorMessage.value = '请至少填写一个明确授权的设备地址。'
+    return
+  }
+  if (targetPreview.value === undefined) {
+    errorMessage.value = 'CIDR 格式无效，请检查地址和前缀长度。'
+    return
+  }
+  if (targetPreview.value > MAX_PING_TARGETS) {
+    errorMessage.value = `ICMP Ping 单次最多检测 ${MAX_PING_TARGETS.toLocaleString()} 个目标，请缩小地址段或分批检测。`
+    return
+  }
+  if (cidrRanges.value.length && !window.confirm(`将按显式清单对 ${formatCidrPreviewCount(targetPreview.value)} 执行 ICMP Ping。\n继续吗？`)) return
+  pingAbortController?.abort()
+  const controller = new AbortController()
+  pingAbortController = controller
+  pinging.value = true
+  const startedAt = performance.now()
+  try {
+    const report = await request<PingReport>('/api/ping', {
+      method: 'POST',
+      body: JSON.stringify({ hosts: hosts.value, timeoutMs: pingTimeoutMs.value }),
+      signal: controller.signal,
+    })
+    pingResults.value = report.results
+    const elapsed = Math.round(performance.now() - startedAt)
+    pingNotice.value = `ICMP Ping 完成：可达 ${report.reachable} / 不通 ${report.unreachable}（${elapsed} ms，超时 ${report.timeoutMs} ms）`
+  } catch (error) {
+    if (controller.signal.aborted) {
+      pingNotice.value = '已取消 ICMP Ping。'
+    } else {
+      errorMessage.value = error instanceof Error ? error.message : 'ICMP Ping 失败。'
+    }
+  } finally {
+    if (pingAbortController === controller) pingAbortController = null
+    pinging.value = false
+  }
+}
+
+function cancelPing() {
+  pingAbortController?.abort()
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -655,6 +798,7 @@ function closeWindow() {
 
 onUnmounted(() => {
   pollCancelled = true
+  pingAbortController?.abort()
   window.clearInterval(trapPollTimer)
   window.removeEventListener('resize', syncWindowState)
 })
@@ -720,11 +864,18 @@ onMounted(() => {
             <div v-if="cidrRanges.length" class="cidr-preview"><span>⌗</span><div><strong>{{ cidrRanges.length }} 个地址段</strong><small>{{ formatCidrPreviewCount(targetPreview) }} · 执行前会要求确认</small></div></div>
             <div class="field-helper-row">
               <span>仅填写你有权限测试的目标；每个任务最多 {{ maxTargets.toLocaleString() }} 个地址</span>
-                <label class="import-link" :class="{ disabled: importing }">
+              <button type="button" class="import-link import-link-button" :disabled="importing || busy" @click="importTargets">
                 {{ importing ? '正在导入…' : '导入 CSV / XLSX / TXT' }}
-                <input type="file" accept=".csv,.txt,.tsv,.xlsx" :disabled="importing || busy" @change="importTargets" />
-              </label>
+              </button>
             </div>
+            <div class="ping-row">
+              <button type="button" class="ping-button" :disabled="pinging || busy || !hosts.length" @click="startPing">
+                {{ pinging ? 'Ping 检测中…' : 'ICMP Ping 检测' }}
+              </button>
+              <button v-if="pinging" type="button" class="ping-cancel" @click="cancelPing">取消</button>
+              <span class="ping-hint">用 ICMP Echo 判断目标是否可达（最多 {{ MAX_PING_TARGETS }} 台，超时 {{ pingTimeoutMs }} ms）</span>
+            </div>
+            <div v-if="pingNotice" class="ping-notice">{{ pingNotice }}</div>
 
             <div class="field-grid two-cols compact-gap">
               <div>
@@ -769,7 +920,10 @@ onMounted(() => {
             <div class="divider"></div>
             <div class="field-label oid-label-row">
               <span>OID 列表 <span class="field-count">{{ oids.length }} / {{ oidEntries.length }} 项已选</span></span>
-              <label class="oid-check-all"><input type="checkbox" v-model="allOidsEnabled" :disabled="!oidEntries.length" /><span>全选</span></label>
+              <span class="oid-label-actions">
+                <button type="button" class="oid-picker-open" :disabled="!oidEntries.length" @click="openOidPicker"><span class="oid-picker-open-icon">▤</span>选择 OID</button>
+                <label class="oid-check-all"><input type="checkbox" v-model="allOidsEnabled" :disabled="!oidEntries.length" /><span>全选</span></label>
+              </span>
             </div>
             <div class="oid-list" id="oids">
               <div v-if="!oidEntries.length" class="oid-empty">还没有 OID。点击“添加 OID”手动填写，或导入 CSV / XLSX / MIB 文件。</div>
@@ -784,14 +938,8 @@ onMounted(() => {
             </div>
             <div class="oid-actions">
               <button type="button" class="oid-action-button" :disabled="busy" @click="addOidRow">+ 添加 OID</button>
-              <label class="import-link" :class="{ disabled: importingOids || busy }">
-                {{ importingOids ? '正在导入…' : '导入 OID →' }}
-                <input type="file" accept=".csv,.txt,.tsv,.xlsx" :disabled="importingOids || busy" @change="importOids" />
-              </label>
-              <label class="import-link" :class="{ disabled: importingMib || busy }">
-                {{ importingMib ? '正在解析…' : '导入 MIB →' }}
-                <input type="file" accept=".mib,.txt,.my,.smi" multiple :disabled="importingMib || busy" @change="importMibs" />
-              </label>
+              <button type="button" class="oid-action-button" :disabled="importingOids || busy" @click="importOids">{{ importingOids ? '正在导入…' : '导入 OID →' }}</button>
+              <button type="button" class="oid-action-button" :disabled="importingMib || busy" @click="importMibs">{{ importingMib ? '正在解析…' : '导入 MIB →' }}</button>
               <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListCSV">导出 CSV</button>
               <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListExcel">导出 Excel</button>
             </div>
@@ -852,19 +1000,21 @@ onMounted(() => {
             </div>
             <div class="metrics-grid">
               <div class="metric-card"><span class="metric-label">目标设备</span><strong>{{ job?.total ?? hosts.length }}</strong><small>已完成 {{ job?.completed ?? 0 }}</small><span class="metric-mark mark-blue">↗</span></div>
-              <div class="metric-card"><span class="metric-label">网络可达</span><strong class="metric-green">{{ reachableTargetCount }}</strong><small>不通 {{ unreachableTargetCount }} · 异常 {{ errorTargetCount }}</small><span class="metric-mark mark-green">⇄</span></div>
+              <div class="metric-card"><span class="metric-label">网络可达</span><strong :class="networkReachClass">{{ hasPingResults ? reachableTargetCount : '—' }}<span class="metric-total"> / {{ networkReachTotal }}</span></strong><small>{{ networkReachNote }}</small><span class="metric-mark mark-green">⇄</span></div>
               <div class="metric-card"><span class="metric-label">成功响应</span><strong class="metric-green">{{ job?.success ?? 0 }}</strong><small>有效 varbind</small><span class="metric-mark mark-green">✓</span></div>
               <div class="metric-card"><span class="metric-label">异常结果</span><strong class="metric-red">{{ job?.failed ?? 0 }}</strong><small>超时 / 协议错误</small><span class="metric-mark mark-red">!</span></div>
               <div class="metric-card"><span class="metric-label">已收集结果</span><strong>{{ results.length || job?.success || 0 }}</strong><small>当前任务</small><span class="metric-mark mark-violet">⌘</span></div>
             </div>
             <details v-if="targetSummaries.length" class="target-summary-panel">
-              <summary>目标设备网络连通性与结果数 · {{ targetSummaries.length }} 台（可达 {{ reachableTargetCount }} / 不通 {{ unreachableTargetCount }} / 异常 {{ errorTargetCount }}）</summary>
+              <summary>目标设备 ICMP 可达性与 SNMP 结果数 · {{ targetSummaries.length }} 台（ICMP 可达 {{ reachableTargetCount }} / 不通 {{ unreachableTargetCount }} / 未 Ping {{ uncheckedTargetCount }}）</summary>
+              <p class="target-summary-note">网络是否可达只由 ICMP Ping 判定，SNMP 返回错误不会改变可达性结论。</p>
               <div class="target-summary-list">
-                <div v-for="item in displayedTargets" :key="item.target" class="target-summary-row">
+                <div v-for="item in displayedTargets" :key="item.host" class="target-summary-row">
                   <span class="target-summary-address"><code>{{ item.host }}{{ item.port ? `:${item.port}` : '' }}</code><small v-if="item.version">SNMP {{ versionLabel(item.version) }}</small></span>
-                  <span class="target-state" :class="`state-${item.state}`"><span class="status-dot"></span>{{ TARGET_STATE_LABELS[item.state] }}</span>
-                  <span class="target-summary-counts">结果 {{ item.resultCount }} 条 · 成功 {{ item.successCount }} · 异常 {{ item.errorCount }}</span>
-                  <span v-if="item.lastError" class="target-summary-error" :title="item.lastError">{{ item.lastError }}</span>
+                  <span class="target-state" :class="`state-${item.state}`"><span class="status-dot"></span>{{ TARGET_STATE_LABELS[item.state] }}<template v-if="item.state === 'reachable' && item.rttMs !== undefined"> · {{ item.rttMs }} ms</template></span>
+                  <span class="target-summary-counts">SNMP 结果 {{ item.resultCount }} 条 · 成功 {{ item.successCount }} · 异常 {{ item.errorCount }}</span>
+                  <span v-if="item.pingError" class="target-summary-error" :title="item.pingError">{{ item.pingError }}</span>
+                  <span v-else-if="item.lastError" class="target-summary-error" :title="item.lastError">{{ item.lastError }}</span>
                 </div>
                 <div v-if="targetSummaries.length > displayedTargets.length" class="target-summary-more">仅显示前 {{ displayedTargets.length }} 台，共 {{ targetSummaries.length }} 台。</div>
               </div>
@@ -963,5 +1113,43 @@ onMounted(() => {
         </section>
       </section>
     </main>
+
+    <div v-if="oidPickerOpen" class="oid-picker-backdrop" role="dialog" aria-modal="true" aria-label="选择要测试的 OID" @click.self="closeOidPicker">
+      <div class="oid-picker-dialog">
+        <header class="oid-picker-header">
+          <div>
+            <span class="step-label">OID SELECTOR</span>
+            <h2>选择要测试的 OID</h2>
+          </div>
+          <button type="button" class="oid-picker-close" aria-label="关闭" @click="closeOidPicker">×</button>
+        </header>
+        <div class="oid-picker-toolbar">
+          <label class="search-box oid-picker-search"><span>⌕</span><input v-model="oidPickerSearch" type="search" placeholder="搜索 OID 或备注" /></label>
+          <button type="button" class="icon-button" @click="selectAllFilteredPickerEntries">全选当前筛选</button>
+          <button type="button" class="icon-button" @click="clearPickerSelection">清空选择</button>
+          <span class="oid-picker-count">已选 {{ oidPickerSelectedCount }} / {{ oidEntries.length }}</span>
+        </div>
+        <div class="oid-picker-list">
+          <div v-if="!oidPickerPagedEntries.length" class="oid-picker-empty">没有匹配的 OID。</div>
+          <label v-for="entry in oidPickerPagedEntries" :key="entry.id" class="oid-picker-row" :class="{ selected: oidPickerSelection.has(entry.id) }">
+            <input type="checkbox" :checked="oidPickerSelection.has(entry.id)" @change="toggleOidPickerEntry(entry.id)" />
+            <code>{{ entry.oid || '(空)' }}</code>
+            <span v-if="entry.note">{{ entry.note }}</span>
+          </label>
+        </div>
+        <footer class="oid-picker-footer">
+          <div class="page-controls">
+            <button type="button" class="page-button" :disabled="oidPickerPage <= 1" @click="moveOidPickerPage(-1)">‹ 上一页</button>
+            <span class="page-indicator">第 <strong>{{ oidPickerPage }}</strong> / {{ oidPickerPageCount }} 页</span>
+            <button type="button" class="page-button" :disabled="oidPickerPage >= oidPickerPageCount" @click="moveOidPickerPage(1)">下一页 ›</button>
+          </div>
+          <span class="page-range">{{ oidPickerRangeText }}</span>
+          <div class="oid-picker-actions">
+            <button type="button" class="clear-button" @click="closeOidPicker">取消</button>
+            <button type="button" class="primary-button" @click="confirmOidPicker">应用选择</button>
+          </div>
+        </footer>
+      </div>
+    </div>
   </div>
 </template>

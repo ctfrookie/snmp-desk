@@ -29,6 +29,10 @@ function compareOID(left: string, right: string) {
   return 0
 }
 
+function resultOids(oid: string) {
+  return [...new Set(oid.split(',').map((part) => part.trim()).filter(Boolean))]
+}
+
 function addressColumns(result: ExportResult): [string, string | number] {
   if (result.host) return [result.host, result.port ?? '']
   const ipv6 = result.target.match(/^\[(.+)]:(\d+)$/)
@@ -60,11 +64,21 @@ export function groupedResultsRows(results: ExportResult[]): Array<Array<string 
     return [header, ...rows]
   }
 
-  const oids = [...new Set(results.map((result) => result.oid))].sort(compareOID)
+  const oids = [...new Set(results.flatMap((result) => resultOids(result.oid)))].sort(compareOID)
   const header = ['目标设备', '端口', 'SNMP 版本', '操作', '耗时总计(ms)', '时间', ...oids.map((oid) => `OID ${oid}`)]
   const rows = [...groups.values()].map((group) => {
     const first = group[0]
-    const byOID = new Map(group.map((result) => [result.oid, result]))
+    const byOID = new Map<string, ExportResult>()
+    for (const result of group) {
+      const keys = resultOids(result.oid)
+      if (keys.length === 1) {
+        byOID.set(keys[0], result)
+        continue
+      }
+      for (const key of keys) {
+        if (!byOID.has(key)) byOID.set(key, result)
+      }
+    }
     const elapsed = group.reduce((sum, result) => sum + result.elapsedMs, 0)
     const time = group.reduce((latest, result) => result.time > latest ? result.time : latest, '')
     const values = oids.map((oid) => {

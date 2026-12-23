@@ -199,6 +199,11 @@ func validateSetValue(valueType, value string) error {
 	return nil
 }
 
+// ValidateHost validates a single explicitly supplied IP address or hostname.
+func ValidateHost(host string) error {
+	return validateHost(host)
+}
+
 func validateHost(host string) error {
 	if host == "" || len(host) > 253 || strings.ContainsAny(host, "/\\@?#") {
 		return fmt.Errorf("主机地址无效")

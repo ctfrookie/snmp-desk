@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 
 	"snmpdesk/internal/jobs"
+	"snmpdesk/internal/ping"
 	"snmpdesk/internal/snmp"
 	"snmpdesk/internal/store"
 )
@@ -29,6 +31,7 @@ func NewHandler(manager *jobs.Manager, token string, static fs.FS, history ...*s
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", server.health)
 	mux.HandleFunc("POST /api/jobs", server.startJob)
+	mux.HandleFunc("POST /api/ping", server.pingTargets)
 	mux.HandleFunc("GET /api/jobs/{id}", server.getJob)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", server.cancelJob)
 	mux.HandleFunc("GET /api/history", server.listHistory)
@@ -136,6 +139,35 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)
+}
+func (s *Server) pingTargets(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request ping.Request
+	if err := decoder.Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效: " + err.Error()})
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求中包含多余数据或格式错误"})
+		return
+	}
+	if request.TimeoutMs == 0 {
+		request.TimeoutMs = int(ping.DefaultTimeout / time.Millisecond)
+	}
+	if request.TimeoutMs < int(ping.MinTimeout/time.Millisecond) || request.TimeoutMs > int(ping.MaxTimeout/time.Millisecond) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Ping 超时必须在 250 到 5000 毫秒之间"})
+		return
+	}
+	hosts, err := ping.NormalizeHosts(request.Hosts)
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		return
+	}
+	timeout := time.Duration(request.TimeoutMs) * time.Millisecond
+	results := ping.Run(r.Context(), hosts, timeout)
+	writeJSON(w, http.StatusOK, ping.BuildReport(results, timeout))
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {

@@ -50,6 +50,7 @@ func main() {
 	manager.EnableSet(strings.EqualFold(os.Getenv("SNMPTEST_ALLOW_SET"), "true"))
 	defer manager.Close()
 
+	bridge := &DesktopBridge{}
 	err = wails.Run(&options.App{
 		Title:            "SNMP Desk",
 		Width:            1440,
@@ -59,6 +60,8 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: options.NewRGB(244, 246, 251),
 		AssetServer:      &assetserver.Options{Handler: httpapi.NewHandler(manager, "", assets, history)},
+		Bind:             []any{bridge},
+		OnStartup:        func(ctx context.Context) { bridge.ctx = ctx },
 		OnShutdown:       func(context.Context) { manager.Close() },
 	})
 	if err != nil {

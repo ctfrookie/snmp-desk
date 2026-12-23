@@ -45,6 +45,39 @@ func TestStartJobRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestPingRejectsUnknownFields(t *testing.T) {
+	handler := NewHandler(jobs.NewManager(testExecutor{}), "", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/ping", strings.NewReader(`{"hosts":["127.0.0.1"],"unexpected":true}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestPingValidatesTimeout(t *testing.T) {
+	handler := NewHandler(jobs.NewManager(testExecutor{}), "", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/ping", strings.NewReader(`{"hosts":["127.0.0.1"],"timeoutMs":50}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestPingLoopback(t *testing.T) {
+	handler := NewHandler(jobs.NewManager(testExecutor{}), "", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/ping", strings.NewReader(`{"hosts":["127.0.0.1"],"timeoutMs":1000}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"reachable":true`) {
+		t.Fatalf("expected loopback to be reachable: %s", response.Body.String())
+	}
+}
+
 func TestUnknownAPIPathDoesNotReturnSPA(t *testing.T) {
 	handler := NewHandler(jobs.NewManager(testExecutor{}), "", nil)
 	response := httptest.NewRecorder()
