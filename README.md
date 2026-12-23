@@ -8,10 +8,12 @@ SNMP Desk 是一款面向**明确授权设备清单**的 Go + Vue 3 SNMP 测试�
 
 - SNMP v1、v2c、v3 USM 配置；v3 支持 noAuthNoPriv、authNoPriv、authPriv 级别，以及 MD5/SHA 系列认证和 DES/AES 隐私算法。
 - GET、GETNEXT、WALK；多 OID GET/GETNEXT 按每个 PDU 最多 20 个 OID 分组，Walk 对 v1 使用 GETNEXT，对 v2c/v3 使用 GETBULK。
+- OID 以可勾选列表维护：每项可单独启用/停用并附加备注，只发送已勾选的 OID（单任务仍最多 30 个）；支持 CSV/TSV/TXT/XLSX 导入导出，以及多文件 MIB 导入（解析 `OBJECT-TYPE` 的数字 OID 与描述作为备注）。OID 备注仅保存在本地页面，不随请求发送。
 - 只接受手动填写或导入的单个 IP/主机名，以及用户明确写出的 IPv4/IPv6 CIDR；CIDR 会先预览并二次确认，展开后每任务最多 10,000 个目标。IPv4 `/0`–`/30` 排除网络地址和广播地址，`/31`、`/32` 和 IPv6 使用前缀内地址。不会做网段自动发现。
 - 每任务最多 10,000 个目标、单任务最多 32 并发、同时最多 4 个活动任务；默认 8 并发、2 秒超时、1 次重试。
 - 可配置超时、重试次数和 Walk 单 OID 结果条数上限；每个任务最多收集 20,000 条结果。
-- 任务状态轮询、取消、结果过滤和 UTF-8 BOM CSV 导出。
+- 任务状态轮询、取消、结果过滤与分页（每页 10 / 50 / 100 或自定义条数），以及 UTF-8 BOM CSV 导出。
+- 执行概览显示按目标设备汇总的网络连通性（可达 / 不通 / 响应异常）和每台设备的结果数；判定依据为设备是否返回有效 SNMP 响应，不等同于 ICMP ping。
 - GET/GETNEXT CSV 按“目标 + 版本 + 操作”分组，同一主机多个 OID 放在同一行、OID 各占一列；WALK 保留逐 varbind 明细，避免汇总丢失数据。
 - CSV/XLSX 中目标 IP 和端口分别占列；GET/GETNEXT 的 OID 单元格只写返回值，不附加 `OctetString:` 等 ASN.1 类型前缀。
 - 支持浏览器本地 CSV/TXT/XLSX 目标导入，以及 CSV/XLSX 结果导出；导入文件限制 10 MB，XLSX 使用首个工作表第一列地址。

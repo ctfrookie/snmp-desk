@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { desktopRuntime } from './utils/desktopWindow'
 import { groupedResultsCSV, groupedResultsRows } from './utils/groupedCsv'
+import { mibEntriesToOidRows, parseMibTexts } from './utils/mibParser'
+import { exportOidCSV, exportOidRows, isValidOid, mergeOidEntries, parseOidRows, parseOidText, type OidEntry } from './utils/oidList'
+import { normalizePageSize, paginate } from './utils/pagination'
+import { summarizeTargets, TARGET_STATE_LABELS } from './utils/targetSummary'
 
 type Operation = 'get' | 'getnext' | 'walk' | 'set'
 type ResultRow = {
@@ -33,8 +37,21 @@ type AuditEntry = { action: string; target: string; oid: string; valueType: stri
 type TrapEvent = { id: number; source: string; version: string; pduType: string; receivedAt: string; variables: Array<{ oid: string; type: string; value: string }> }
 type TrapStatus = { running: boolean; bind: string; version: string; community?: string; count: number; dropped: number; error?: string }
 
+type OidRow = OidEntry & { id: number }
+
+let nextOidRowId = 1
+function createOidRow(oid = '', note = '', enabled = true): OidRow {
+  return { id: nextOidRowId++, oid, note, enabled }
+}
+
 const hostsText = ref('')
-const oidsText = ref('.1.3.6.1.2.1.1.1.0\n.1.3.6.1.2.1.1.5.0')
+const oidEntries = ref<OidRow[]>([
+  createOidRow('.1.3.6.1.2.1.1.1.0', 'sysDescr · 系统描述'),
+  createOidRow('.1.3.6.1.2.1.1.5.0', 'sysName · 设备名称'),
+])
+const oidNotice = ref('')
+const importingOids = ref(false)
+const importingMib = ref(false)
 const version = ref('2c')
 const operation = ref<Operation>('get')
 const community = ref('public')
@@ -67,6 +84,9 @@ const trapBusy = ref(false)
 const selectedHistory = ref('')
 const errorMessage = ref('')
 const filterText = ref('')
+const pageSizeMode = ref<'10' | '50' | '100' | 'custom'>('50')
+const customPageSize = ref(20)
+const currentPage = ref(1)
 const busy = ref(false)
 const importing = ref(false)
 const desktopWindow = ref(desktopRuntime())
@@ -78,14 +98,50 @@ const hosts = computed(() => [...new Set(hostsText.value.split(/\r?\n/).map((val
 const maxTargets = 10000
 const cidrRanges = computed(() => hosts.value.filter((host) => host.includes('/')))
 const targetPreview = computed(() => previewTargetCount(hosts.value))
-const oids = computed(() => [...new Set(oidsText.value.split(/[\s,，]+/).map((value) => value.trim()).filter(Boolean))])
+const oids = computed(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const entry of oidEntries.value) {
+    if (!entry.enabled) continue
+    const oid = entry.oid.trim()
+    if (!oid || seen.has(oid)) continue
+    seen.add(oid)
+    list.push(oid)
+  }
+  return list
+})
+const allOidsEnabled = computed({
+  get: () => oidEntries.value.length > 0 && oidEntries.value.every((entry) => entry.enabled),
+  set: (value: boolean) => { oidEntries.value.forEach((entry) => { entry.enabled = value }) },
+})
+const oidNotes = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of oidEntries.value) {
+    const oid = entry.oid.trim()
+    const note = entry.note.trim()
+    if (!oid || !note) continue
+    const key = oid.replace(/^\.+/, '')
+    if (!map.has(key)) map.set(key, note)
+  }
+  return map
+})
 const progress = computed(() => job.value?.total ? Math.round((job.value.completed / job.value.total) * 100) : 0)
 const visibleResults = computed(() => {
   const search = filterText.value.trim().toLowerCase()
   if (!search) return results.value
   return results.value.filter((row) => [row.target, row.oid, row.value, row.error, row.type].some((value) => value?.toLowerCase().includes(search)))
 })
+const effectivePageSize = computed(() => pageSizeMode.value === 'custom' ? normalizePageSize(customPageSize.value, 20) : Number(pageSizeMode.value))
+const resultPage = computed(() => paginate(visibleResults.value, currentPage.value, effectivePageSize.value))
+const pagedResults = computed(() => resultPage.value.items)
+const targetSummaries = computed(() => summarizeTargets(results.value))
+const displayedTargets = computed(() => targetSummaries.value.slice(0, 300))
+const reachableTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'reachable').length)
+const unreachableTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'unreachable').length)
+const errorTargetCount = computed(() => targetSummaries.value.filter((item) => item.state === 'error').length)
 const isRunning = computed(() => busy.value && !!activeJobId.value)
+
+watch([filterText, effectivePageSize, results], () => { currentPage.value = 1 })
 
 function headers(json = false): HeadersInit {
   const result: Record<string, string> = {}
@@ -174,8 +230,18 @@ async function runTest() {
     return
   }
   if (cidrRanges.value.length && !window.confirm(`将按显式清单测试 ${formatCidrPreviewCount(targetPreview.value)}。\nIPv4 /0–/30 会跳过网络地址和广播地址；/31、/32 与 IPv6 按前缀包含地址。\n继续吗？`)) return
-  if (!oids.value.length) {
-    errorMessage.value = '请至少填写一个数字格式的 OID。'
+  const selectedOids = oidEntries.value.filter((entry) => entry.enabled && entry.oid.trim())
+  if (!selectedOids.length) {
+    errorMessage.value = '请至少勾选一个 OID。'
+    return
+  }
+  const invalidOid = selectedOids.find((entry) => !isValidOid(entry.oid))
+  if (invalidOid) {
+    errorMessage.value = `OID 格式无效：${invalidOid.oid.trim() || '(空)'}。请使用数字形式，例如 .1.3.6.1.2.1.1.1.0。`
+    return
+  }
+  if (oids.value.length > 30) {
+    errorMessage.value = '单个任务最多支持 30 个 OID，请取消勾选部分 OID。'
     return
   }
   if (!Number.isInteger(port.value) || port.value < 1 || port.value > 65535) {
@@ -389,6 +455,137 @@ function parseFirstColumn(line: string) {
   return (first?.[1] ?? first?.[2] ?? '').replaceAll('""', '"').trim()
 }
 
+function addOidRow() {
+  oidEntries.value.push(createOidRow())
+  oidNotice.value = ''
+}
+
+function removeOidRow(id: number) {
+  oidEntries.value = oidEntries.value.filter((entry) => entry.id !== id)
+  oidNotice.value = ''
+}
+
+function applyOidEntries(incoming: OidEntry[]) {
+  const existing = oidEntries.value
+  const merged = mergeOidEntries(existing, incoming)
+  oidEntries.value = merged.map((entry, index) => ({ ...entry, id: existing[index]?.id ?? nextOidRowId++ }))
+  return merged.length - existing.length
+}
+
+async function readOidFile(file: File): Promise<OidEntry[]> {
+  if (file.name.toLowerCase().endsWith('.xlsx')) {
+    const ExcelJS = (await import('exceljs')).default
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await file.arrayBuffer())
+    const sheet = workbook.worksheets[0]
+    if (!sheet) throw new Error('Excel 文件中没有工作表。')
+    const rows: string[][] = []
+    sheet.eachRow((row) => {
+      const values = [1, 2, 3].map((column) => row.getCell(column).text.trim())
+      if (values.some(Boolean)) rows.push(values)
+    })
+    return parseOidRows(rows).entries
+  }
+  return parseOidText(await file.text()).entries
+}
+
+async function importOids(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  importingOids.value = true
+  errorMessage.value = ''
+  oidNotice.value = ''
+  try {
+    if (file.size > 10 * 1024 * 1024) throw new Error('OID 导入文件不能超过 10 MB。')
+    const entries = await readOidFile(file)
+    if (!entries.length) throw new Error('文件中没有可用的数字 OID（支持列：OID、备注、启用）。')
+    const added = applyOidEntries(entries)
+    oidNotice.value = `已从 ${file.name} 导入 OID：新增 ${added} 项，跳过重复 ${entries.length - added} 项。`
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '无法读取 OID 文件。'
+  } finally {
+    importingOids.value = false
+    input.value = ''
+  }
+}
+
+async function importMibs(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  if (!files.length) return
+  importingMib.value = true
+  errorMessage.value = ''
+  oidNotice.value = ''
+  try {
+    if (files.length > 20) throw new Error('一次最多导入 20 个 MIB 文件。')
+    let totalBytes = 0
+    const texts: string[] = []
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) throw new Error(`MIB 文件 ${file.name} 超过 10 MB 上限。`)
+      totalBytes += file.size
+      if (totalBytes > 20 * 1024 * 1024) throw new Error('一次导入的 MIB 文件总大小不能超过 20 MB。')
+      texts.push(await file.text())
+    }
+    const entries = parseMibTexts(texts)
+    if (!entries.length) throw new Error('未从 MIB 文件解析出 OBJECT-TYPE OID；请确认文件为文本格式的 SMIv2 MIB。')
+    const added = applyOidEntries(mibEntriesToOidRows(entries))
+    oidNotice.value = `已从 ${files.length} 个 MIB 文件解析出 ${entries.length} 个 OID：新增 ${added} 项，跳过重复 ${entries.length - added} 项。`
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '无法解析 MIB 文件。'
+  } finally {
+    importingMib.value = false
+    input.value = ''
+  }
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+function exportOidListCSV() {
+  errorMessage.value = ''
+  if (!oidEntries.value.some((entry) => isValidOid(entry.oid))) {
+    errorMessage.value = '当前没有可导出的有效 OID。'
+    return
+  }
+  const blob = new Blob(['\ufeff', exportOidCSV(oidEntries.value)], { type: 'text/csv;charset=utf-8' })
+  downloadBlob(blob, `snmp-oids-${new Date().toISOString().replaceAll(':', '-')}.csv`)
+}
+
+async function exportOidListExcel() {
+  errorMessage.value = ''
+  if (!oidEntries.value.some((entry) => isValidOid(entry.oid))) {
+    errorMessage.value = '当前没有可导出的有效 OID。'
+    return
+  }
+  const ExcelJS = (await import('exceljs')).default
+  const workbook = new ExcelJS.Workbook()
+  workbook.creator = 'SNMP Desk'
+  workbook.created = new Date()
+  const sheet = workbook.addWorksheet('OID 列表')
+  sheet.addRows(exportOidRows(oidEntries.value))
+  sheet.views = [{ state: 'frozen', ySplit: 1 }]
+  sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }
+  sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4268EF' } }
+  sheet.columns = [{ width: 30 }, { width: 54 }, { width: 10 }]
+  const output = await workbook.xlsx.writeBuffer()
+  downloadBlob(new Blob([output], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `snmp-oids-${new Date().toISOString().replaceAll(':', '-')}.xlsx`)
+}
+
+function oidNote(oid: string) {
+  return oidNotes.value.get(oid.replace(/^\.+/, '')) ?? ''
+}
+
+function goToPage(page: number) {
+  currentPage.value = Math.min(Math.max(1, page), resultPage.value.pageCount)
+}
+
 function exportCSV() {
   const file = new Blob(['\ufeff', groupedResultsCSV(results.value)], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(file)
@@ -570,9 +767,36 @@ onMounted(() => {
             </div>
 
             <div class="divider"></div>
-            <label class="field-label" for="oids">OID 列表 <span class="field-count">{{ oids.length }} 项</span></label>
-            <textarea id="oids" v-model="oidsText" class="input textarea oids-input" placeholder="每行一个数字 OID" spellcheck="false"></textarea>
-            <div class="field-helper">使用数字 OID；支持一次测试多个 OID。</div>
+            <div class="field-label oid-label-row">
+              <span>OID 列表 <span class="field-count">{{ oids.length }} / {{ oidEntries.length }} 项已选</span></span>
+              <label class="oid-check-all"><input type="checkbox" v-model="allOidsEnabled" :disabled="!oidEntries.length" /><span>全选</span></label>
+            </div>
+            <div class="oid-list" id="oids">
+              <div v-if="!oidEntries.length" class="oid-empty">还没有 OID。点击“添加 OID”手动填写，或导入 CSV / XLSX / MIB 文件。</div>
+              <div v-for="entry in oidEntries" :key="entry.id" class="oid-row" :class="{ disabled: !entry.enabled }">
+                <input v-model="entry.enabled" class="oid-enabled" type="checkbox" :aria-label="`启用 OID ${entry.oid || '(空)'}`" />
+                <div class="oid-fields">
+                  <input v-model="entry.oid" class="input oid-value" :class="{ invalid: entry.oid.trim() && !isValidOid(entry.oid) }" placeholder="数字 OID，如 .1.3.6.1.2.1.1.1.0" spellcheck="false" @input="oidNotice = ''" />
+                  <input v-model="entry.note" class="input oid-note" placeholder="备注：该 OID 的作用" spellcheck="false" />
+                </div>
+                <button type="button" class="oid-remove" title="删除该 OID" aria-label="删除该 OID" @click="removeOidRow(entry.id)">×</button>
+              </div>
+            </div>
+            <div class="oid-actions">
+              <button type="button" class="oid-action-button" :disabled="busy" @click="addOidRow">+ 添加 OID</button>
+              <label class="import-link" :class="{ disabled: importingOids || busy }">
+                {{ importingOids ? '正在导入…' : '导入 OID →' }}
+                <input type="file" accept=".csv,.txt,.tsv,.xlsx" :disabled="importingOids || busy" @change="importOids" />
+              </label>
+              <label class="import-link" :class="{ disabled: importingMib || busy }">
+                {{ importingMib ? '正在解析…' : '导入 MIB →' }}
+                <input type="file" accept=".mib,.txt,.my,.smi" multiple :disabled="importingMib || busy" @change="importMibs" />
+              </label>
+              <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListCSV">导出 CSV</button>
+              <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListExcel">导出 Excel</button>
+            </div>
+            <div v-if="oidNotice" class="oid-notice">{{ oidNotice }}</div>
+            <div class="field-helper">仅勾选的 OID 参与本次测试（最多 30 个）；备注只保存在本地页面，不随请求发送。OID 导入支持列：OID、备注、启用。</div>
 
             <div class="field-block operation-block">
               <label class="field-label">操作类型</label>
@@ -628,10 +852,23 @@ onMounted(() => {
             </div>
             <div class="metrics-grid">
               <div class="metric-card"><span class="metric-label">目标设备</span><strong>{{ job?.total ?? hosts.length }}</strong><small>已完成 {{ job?.completed ?? 0 }}</small><span class="metric-mark mark-blue">↗</span></div>
+              <div class="metric-card"><span class="metric-label">网络可达</span><strong class="metric-green">{{ reachableTargetCount }}</strong><small>不通 {{ unreachableTargetCount }} · 异常 {{ errorTargetCount }}</small><span class="metric-mark mark-green">⇄</span></div>
               <div class="metric-card"><span class="metric-label">成功响应</span><strong class="metric-green">{{ job?.success ?? 0 }}</strong><small>有效 varbind</small><span class="metric-mark mark-green">✓</span></div>
               <div class="metric-card"><span class="metric-label">异常结果</span><strong class="metric-red">{{ job?.failed ?? 0 }}</strong><small>超时 / 协议错误</small><span class="metric-mark mark-red">!</span></div>
               <div class="metric-card"><span class="metric-label">已收集结果</span><strong>{{ results.length || job?.success || 0 }}</strong><small>当前任务</small><span class="metric-mark mark-violet">⌘</span></div>
             </div>
+            <details v-if="targetSummaries.length" class="target-summary-panel">
+              <summary>目标设备网络连通性与结果数 · {{ targetSummaries.length }} 台（可达 {{ reachableTargetCount }} / 不通 {{ unreachableTargetCount }} / 异常 {{ errorTargetCount }}）</summary>
+              <div class="target-summary-list">
+                <div v-for="item in displayedTargets" :key="item.target" class="target-summary-row">
+                  <span class="target-summary-address"><code>{{ item.host }}{{ item.port ? `:${item.port}` : '' }}</code><small v-if="item.version">SNMP {{ versionLabel(item.version) }}</small></span>
+                  <span class="target-state" :class="`state-${item.state}`"><span class="status-dot"></span>{{ TARGET_STATE_LABELS[item.state] }}</span>
+                  <span class="target-summary-counts">结果 {{ item.resultCount }} 条 · 成功 {{ item.successCount }} · 异常 {{ item.errorCount }}</span>
+                  <span v-if="item.lastError" class="target-summary-error" :title="item.lastError">{{ item.lastError }}</span>
+                </div>
+                <div v-if="targetSummaries.length > displayedTargets.length" class="target-summary-more">仅显示前 {{ displayedTargets.length }} 台，共 {{ targetSummaries.length }} 台。</div>
+              </div>
+            </details>
             <div class="progress-section">
               <div class="progress-label"><span>批量任务进度</span><strong>{{ progress }}%</strong></div>
               <div class="progress-track"><div class="progress-value" :style="{ width: `${progress}%` }"></div></div>
@@ -686,10 +923,10 @@ onMounted(() => {
             <div class="table-wrap">
               <table>
                 <thead><tr><th>目标设备</th><th>OID</th><th>类型 / 返回值</th><th>耗时</th><th>状态</th></tr></thead>
-                <tbody v-if="visibleResults.length">
-                  <tr v-for="(row, index) in visibleResults" :key="`${row.target}-${row.oid}-${index}`">
+                <tbody v-if="pagedResults.length">
+                  <tr v-for="(row, index) in pagedResults" :key="`${row.target}-${row.oid}-${resultPage.start + index}`">
                     <td><span class="target-name"><span class="device-dot"></span>{{ row.target }}</span><small class="table-sub">SNMP {{ versionLabel(row.version) }}</small></td>
-                    <td><code class="oid-cell">{{ row.oid }}</code><small class="table-sub">{{ row.operation.toUpperCase() }} · {{ formatTime(row.time) }}</small></td>
+                    <td><code class="oid-cell">{{ row.oid }}</code><small v-if="oidNote(row.oid)" class="table-sub oid-note-cell">{{ oidNote(row.oid) }}</small><small class="table-sub">{{ row.operation.toUpperCase() }} · {{ formatTime(row.time) }}</small></td>
                     <td><span v-if="row.status === 'success'" class="value-type">{{ row.type }}</span><span v-if="row.status === 'success'" class="result-value">{{ row.value }}</span><span v-else class="error-value">{{ row.error }}</span></td>
                     <td><span class="elapsed">{{ row.elapsedMs }} ms</span></td>
                     <td><span class="result-status" :class="row.status"><span class="status-dot"></span>{{ row.status === 'success' ? '成功' : '错误' }}</span></td>
@@ -699,6 +936,25 @@ onMounted(() => {
                   <tr><td colspan="5"><div class="empty-state"><div class="empty-graphic"><span></span><span></span><span></span></div><strong>{{ results.length && filterText ? '没有匹配的结果' : '暂无测试结果' }}</strong><p>{{ results.length && filterText ? '尝试更换筛选关键词。' : '配置设备和 OID 后，点击“开始测试”查看实时结果。' }}</p><span class="empty-tip">支持 v1 · v2c · v3 查询</span></div></td></tr>
                 </tbody>
               </table>
+            </div>
+            <div v-if="visibleResults.length" class="pagination-bar">
+              <div class="page-size-control">
+                <span>每页</span>
+                <select v-model="pageSizeMode" class="page-size-select" aria-label="每页显示条数">
+                  <option value="10">10</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                  <option value="custom">自定义</option>
+                </select>
+                <input v-if="pageSizeMode === 'custom'" v-model.number="customPageSize" class="input custom-page-size" type="number" min="1" max="1000" aria-label="自定义每页条数" />
+                <span v-if="pageSizeMode === 'custom'">条</span>
+              </div>
+              <div class="page-controls">
+                <button type="button" class="page-button" :disabled="resultPage.page <= 1" @click="goToPage(resultPage.page - 1)">‹ 上一页</button>
+                <span class="page-indicator">第 <strong>{{ resultPage.page }}</strong> / {{ resultPage.pageCount }} 页</span>
+                <button type="button" class="page-button" :disabled="resultPage.page >= resultPage.pageCount" @click="goToPage(resultPage.page + 1)">下一页 ›</button>
+              </div>
+              <span class="page-range">第 {{ resultPage.total ? resultPage.start + 1 : 0 }}–{{ resultPage.end }} 条 / 共 {{ resultPage.total }} 条</span>
             </div>
             <div class="table-footer"><span>结果最多保留 20,000 条 / 当前任务</span><span v-if="job">任务 ID <code>{{ job.id.slice(0, 12) }}</code></span><span v-else>SNMP Desk · 本地优先</span></div>
           </div>
