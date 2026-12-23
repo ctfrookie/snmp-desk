@@ -36,6 +36,12 @@ SNMP Desk 是一款面向**明确授权设备清单**的 Go + Vue 3 SNMP 测试�
 
 Windows 桌面端：开发调试可执行 `go run ./cmd/desktop`。正式打包使用 `go build -tags production -ldflags "-H=windowsgui" -o SNMPDesk.exe ./cmd/desktop`；`windowsgui` 子系统让程序直接显示 Wails 窗口、不额外弹出 CMD 控制台。不要省略 `production` 标签，否则会触发 Wails 的构建保护提示。桌面窗口为无边框模式：隐藏 Windows 默认标题栏，由应用顶部的品牌栏提供拖动、双击最大化，以及最小化/最大化/关闭按钮；浏览器版本不显示这些按钮。Wails WebView2 环境需在目标 Windows 设备上验证。
 
+桌面程序图标来自 `build/icon.ico`（由 `build/make-icon.ps1` 用 GDI+ 绘制，与 `frontend/public/snmpdesk-icon.svg` 同一设计），并通过 `cmd/desktop/rsrc_windows_amd64.syso` 资源文件嵌入 EXE，任务栏和资源管理器都会显示。本地如修改了图标，可用 rsrc 重新生成：`go install github.com/akavel/rsrc@v0.10.2` 后执行 `rsrc -ico build/icon.ico -o cmd/desktop/rsrc_windows_amd64.syso`；CI 发版时会自动重新生成以保证一致。
+
+## 自动发版
+
+推送 `v*` 格式的标签（如 `git tag v0.1.0 && git push origin v0.1.0`）会触发 `.github/workflows/release.yml`：自动运行前端测试与构建、Go 测试、重新生成图标资源，然后产出 Windows 桌面端（`SNMPDesk-<版本>-windows-amd64.exe`，带图标）与 Linux Web 服务器二进制（`snmpdesk-<版本>-linux-amd64`，内嵌前端），附 SHA256 校验和，并创建对应的 GitHub Release。
+
 ## Docker Web 部署
 
 1. 复制 `.env.example` 为 `.env`，替换为随机生成的长 token（至少 24 个字符；建议 32 字节以上随机值）。不要提交 `.env`。
