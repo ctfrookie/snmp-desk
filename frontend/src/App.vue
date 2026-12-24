@@ -4,7 +4,7 @@ import { desktopRuntime } from './utils/desktopWindow'
 import { pickBrowserFiles, pickDesktopImportFiles, type DesktopImportKind } from './utils/desktopFiles'
 import { groupedResultsCSV, groupedResultsRows } from './utils/groupedCsv'
 import { mibEntriesToOidRows, parseMibTexts } from './utils/mibParser'
-import { exportOidCSV, exportOidRows, isValidOid, mergeOidEntries, parseOidRows, parseOidText, type OidEntry } from './utils/oidList'
+import { exportOidCSV, exportOidRows, isValidOid, mergeOidEntries, parseGroupName, parseOidRows, parseOidText, type OidEntry } from './utils/oidList'
 import { normalizePageSize, paginate } from './utils/pagination'
 import { CONFIG_SCHEMA_VERSION, clearStoredConfig, createDefaultConfig, loadStoredConfig, saveStoredConfig, type StoredConfig } from './utils/configStorage'
 import { summarizeTargets, TARGET_STATE_LABELS } from './utils/targetSummary'
@@ -47,16 +47,17 @@ const OID_PICKER_PAGE_SIZE = 50
 type OidRow = OidEntry & { id: number }
 
 let nextOidRowId = 1
-function createOidRow(oid = '', note = '', enabled = true): OidRow {
-  return { id: nextOidRowId++, oid, note, enabled }
+function createOidRow(oid = '', note = '', enabled = true, group = ''): OidRow {
+  return { id: nextOidRowId++, oid, note, enabled, group }
 }
 
 const hostsText = ref('')
 const oidEntries = ref<OidRow[]>([
-  createOidRow('.1.3.6.1.2.1.1.1.0', 'sysDescr · 系统描述'),
-  createOidRow('.1.3.6.1.2.1.1.5.0', 'sysName · 设备名称'),
+  createOidRow('.1.3.6.1.2.1.1.1.0', 'sysDescr · 系统描述', true, '基础'),
+  createOidRow('.1.3.6.1.2.1.1.5.0', 'sysName · 设备名称', true, '基础'),
 ])
 const oidNotice = ref('')
+const importGroup = ref('')
 const importingOids = ref(false)
 const importingMib = ref(false)
 const version = ref('2c')
@@ -86,6 +87,7 @@ const pinging = ref(false)
 const pingNotice = ref('')
 const oidPickerOpen = ref(false)
 const oidPickerSearch = ref('')
+const oidPickerGroup = ref('')
 const oidPickerPage = ref(1)
 const oidPickerSelection = ref<Set<number>>(new Set())
 const historyItems = ref<HistoryEntry[]>([])
@@ -130,6 +132,48 @@ const allOidsEnabled = computed({
   get: () => oidEntries.value.length > 0 && oidEntries.value.every((entry) => entry.enabled),
   set: (value: boolean) => { oidEntries.value.forEach((entry) => { entry.enabled = value }) },
 })
+const oidGroupNames = computed(() => {
+  const names: string[] = []
+  const seen = new Set<string>()
+  for (const entry of oidEntries.value) {
+    const group = entry.group.trim()
+    if (!group || seen.has(group)) continue
+    seen.add(group)
+    names.push(group)
+  }
+  return names
+})
+const hasUngroupedOids = computed(() => oidEntries.value.some((entry) => !entry.group.trim()))
+const collapsedOidGroups = ref<Set<string>>(new Set())
+const groupedOidEntries = computed(() => {
+  const groups: Array<{ name: string; entries: OidRow[] }> = []
+  const index = new Map<string, { name: string; entries: OidRow[] }>()
+  for (const entry of oidEntries.value) {
+    const name = entry.group.trim() || '未分组'
+    let bucket = index.get(name)
+    if (!bucket) {
+      bucket = { name, entries: [] }
+      index.set(name, bucket)
+      groups.push(bucket)
+    }
+    bucket.entries.push(entry)
+  }
+  const ungrouped = groups.findIndex((group) => group.name === '未分组')
+  if (ungrouped >= 0 && ungrouped !== groups.length - 1) groups.push(groups.splice(ungrouped, 1)[0])
+  return groups
+})
+const oidGroupSummary = computed(() => groupedOidEntries.value.map((group) => `${group.name} (${group.entries.length})`).join(' · '))
+
+function toggleOidGroup(name: string) {
+  const next = new Set(collapsedOidGroups.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  collapsedOidGroups.value = next
+}
+
+function updateGroupFromInput(entry: OidRow) {
+  entry.group = parseGroupName(entry.group)
+}
 const oidNotes = computed(() => {
   const map = new Map<string, string>()
   for (const entry of oidEntries.value) {
@@ -182,8 +226,14 @@ const networkReachClass = computed(() => {
 const oidPickerSelectedCount = computed(() => oidEntries.value.filter((entry) => oidPickerSelection.value.has(entry.id)).length)
 const filteredPickerEntries = computed(() => {
   const search = oidPickerSearch.value.trim().toLowerCase()
-  if (!search) return oidEntries.value
-  return oidEntries.value.filter((entry) => [entry.oid, entry.note].some((value) => value.toLowerCase().includes(search)))
+  const group = oidPickerGroup.value
+  return oidEntries.value.filter((entry) => {
+    const entryGroup = entry.group.trim()
+    if (group === '__ungrouped__' && entryGroup) return false
+    if (group && group !== '__ungrouped__' && entryGroup !== group) return false
+    if (!search) return true
+    return [entry.oid, entry.note, entry.group].some((value) => value.toLowerCase().includes(search))
+  })
 })
 const oidPickerPageCount = computed(() => Math.max(1, Math.ceil(filteredPickerEntries.value.length / OID_PICKER_PAGE_SIZE)))
 const oidPickerPagedEntries = computed(() => {
@@ -202,7 +252,7 @@ const isRunning = computed(() => busy.value && !!activeJobId.value)
 const pingTimeoutMs = computed(() => Math.min(5000, Math.max(250, Math.round(Number(timeoutMs.value) || 0) || 1000)))
 
 watch([filterText, statusSort, effectivePageSize, results], () => { currentPage.value = 1 })
-watch([oidPickerSearch, oidPickerOpen], () => { oidPickerPage.value = 1 })
+watch([oidPickerSearch, oidPickerGroup, oidPickerOpen], () => { oidPickerPage.value = 1 })
 watch(hosts, () => {
   if (!pinging.value) pingResults.value = []
 })
@@ -211,7 +261,7 @@ function buildStoredConfig(): StoredConfig {
   return {
     schemaVersion: CONFIG_SCHEMA_VERSION,
     hostsText: hostsText.value,
-    oidEntries: oidEntries.value.map(({ oid, note, enabled }) => ({ oid, note, enabled })),
+    oidEntries: oidEntries.value.map(({ oid, note, enabled, group }) => ({ oid, note, enabled, group })),
     version: version.value as StoredConfig['version'],
     operation: operation.value,
     port: port.value,
@@ -232,7 +282,7 @@ function buildStoredConfig(): StoredConfig {
 
 function applyStoredConfig(config: StoredConfig) {
   hostsText.value = config.hostsText
-  oidEntries.value = config.oidEntries.map((entry) => createOidRow(entry.oid, entry.note, entry.enabled))
+  oidEntries.value = config.oidEntries.map((entry) => createOidRow(entry.oid, entry.note, entry.enabled, entry.group))
   version.value = config.version
   operation.value = config.operation
   port.value = config.port
@@ -602,6 +652,9 @@ function applyOidEntries(incoming: OidEntry[]) {
 }
 
 async function readOidFile(file: File): Promise<OidEntry[]> {
+  const fallbackGroup = parseGroupName(importGroup.value)
+  const applyFallback = (entries: OidEntry[]) =>
+    fallbackGroup ? entries.map((entry) => ({ ...entry, group: entry.group || fallbackGroup })) : entries
   if (file.name.toLowerCase().endsWith('.xlsx')) {
     const ExcelJS = (await import('exceljs')).default
     const workbook = new ExcelJS.Workbook()
@@ -610,12 +663,12 @@ async function readOidFile(file: File): Promise<OidEntry[]> {
     if (!sheet) throw new Error('Excel 文件中没有工作表。')
     const rows: string[][] = []
     sheet.eachRow((row) => {
-      const values = [1, 2, 3].map((column) => row.getCell(column).text.trim())
+      const values = [1, 2, 3, 4].map((column) => row.getCell(column).text.trim())
       if (values.some(Boolean)) rows.push(values)
     })
-    return parseOidRows(rows).entries
+    return applyFallback(parseOidRows(rows).entries)
   }
-  return parseOidText(await file.text()).entries
+  return applyFallback(parseOidText(await file.text()).entries)
 }
 
 async function importOids() {
@@ -629,7 +682,7 @@ async function importOids() {
     importingOids.value = true
     if (file.size > 10 * 1024 * 1024) throw new Error('OID 导入文件不能超过 10 MB。')
     const entries = await readOidFile(file)
-    if (!entries.length) throw new Error('文件中没有可用的数字 OID（支持列：OID、备注、启用）。')
+    if (!entries.length) throw new Error('文件中没有可用的数字 OID（支持列：OID、备注、启用、分组）。')
     const added = applyOidEntries(entries)
     oidNotice.value = `已从 ${file.name} 导入 OID：新增 ${added} 项，跳过重复 ${entries.length - added} 项。`
   } catch (error) {
@@ -658,7 +711,7 @@ async function importMibs() {
     }
     const entries = parseMibTexts(texts)
     if (!entries.length) throw new Error('未从 MIB 文件解析出 OBJECT-TYPE OID；请确认文件为文本格式的 SMIv2 MIB。')
-    const added = applyOidEntries(mibEntriesToOidRows(entries))
+    const added = applyOidEntries(mibEntriesToOidRows(entries, parseGroupName(importGroup.value)))
     oidNotice.value = `已从 ${files.length} 个 MIB 文件解析出 ${entries.length} 个 OID：新增 ${added} 项，跳过重复 ${entries.length - added} 项。`
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '无法解析 MIB 文件。'
@@ -785,7 +838,7 @@ async function exportOidListExcel() {
   sheet.views = [{ state: 'frozen', ySplit: 1 }]
   sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }
   sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4268EF' } }
-  sheet.columns = [{ width: 30 }, { width: 54 }, { width: 10 }]
+  sheet.columns = [{ width: 30 }, { width: 54 }, { width: 10 }, { width: 16 }]
   const output = await workbook.xlsx.writeBuffer()
   downloadBlob(new Blob([output], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `snmp-oids-${new Date().toISOString().replaceAll(':', '-')}.xlsx`)
 }
@@ -1011,13 +1064,23 @@ onMounted(() => {
             </div>
             <div class="oid-list" id="oids">
               <div v-if="!oidEntries.length" class="oid-empty">还没有 OID。点击“添加 OID”手动填写，或导入 CSV / XLSX / MIB 文件。</div>
-              <div v-for="entry in oidEntries" :key="entry.id" class="oid-row" :class="{ disabled: !entry.enabled }">
-                <input v-model="entry.enabled" class="oid-enabled" type="checkbox" :aria-label="`启用 OID ${entry.oid || '(空)'}`" />
-                <div class="oid-fields">
-                  <input v-model="entry.oid" class="input oid-value" :class="{ invalid: entry.oid.trim() && !isValidOid(entry.oid) }" placeholder="数字 OID，如 .1.3.6.1.2.1.1.1.0" spellcheck="false" @input="oidNotice = ''" />
-                  <input v-model="entry.note" class="input oid-note" placeholder="备注：该 OID 的作用" spellcheck="false" />
-                </div>
-                <button type="button" class="oid-remove" title="删除该 OID" aria-label="删除该 OID" @click="removeOidRow(entry.id)">×</button>
+              <div v-for="group in groupedOidEntries" :key="`group-${group.name}`" class="oid-group">
+                <button type="button" class="oid-group-header" :aria-expanded="!collapsedOidGroups.has(group.name)" @click="toggleOidGroup(group.name)">
+                  <span class="oid-group-caret">{{ collapsedOidGroups.has(group.name) ? '▸' : '▾' }}</span>
+                  <span class="oid-group-name">{{ group.name }}</span>
+                  <span class="oid-group-count">{{ group.entries.length }} 项</span>
+                </button>
+                <template v-if="!collapsedOidGroups.has(group.name)">
+                  <div v-for="entry in group.entries" :key="entry.id" class="oid-row" :class="{ disabled: !entry.enabled }">
+                    <input v-model="entry.enabled" class="oid-enabled" type="checkbox" :aria-label="`启用 OID ${entry.oid || '(空)'}`" />
+                    <div class="oid-fields">
+                      <input v-model="entry.oid" class="input oid-value" :class="{ invalid: entry.oid.trim() && !isValidOid(entry.oid) }" placeholder="数字 OID，如 .1.3.6.1.2.1.1.1.0" spellcheck="false" @input="oidNotice = ''" />
+                      <input v-model="entry.note" class="input oid-note" placeholder="备注：该 OID 的作用" spellcheck="false" />
+                      <input v-model="entry.group" class="input oid-group-input" placeholder="分组（如 基础 / 华为）" spellcheck="false" @blur="updateGroupFromInput(entry)" @input="oidNotice = ''" />
+                    </div>
+                    <button type="button" class="oid-remove" title="删除该 OID" aria-label="删除该 OID" @click="removeOidRow(entry.id)">×</button>
+                  </div>
+                </template>
               </div>
             </div>
             <div class="oid-actions">
@@ -1027,8 +1090,17 @@ onMounted(() => {
               <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListCSV">导出 CSV</button>
               <button type="button" class="oid-action-button" :disabled="!oidEntries.length" @click="exportOidListExcel">导出 Excel</button>
             </div>
+            <div class="field-grid two-cols compact-gap oid-import-group">
+              <div>
+                <label class="field-label" for="import-group">导入分组标签（可选）</label>
+                <input id="import-group" v-model="importGroup" class="input" maxlength="64" placeholder="如：华为、接口；留空按文件内容" spellcheck="false" />
+              </div>
+              <div class="oid-group-hint">
+                <span class="field-helper">导入或解析 MIB 时，若文件未提供分组列，则统一归入该分组。</span>
+              </div>
+            </div>
             <div v-if="oidNotice" class="oid-notice">{{ oidNotice }}</div>
-            <div class="field-helper">仅勾选的 OID 参与本次测试（最多 30 个）；备注只保存在本地页面，不随请求发送。OID 导入支持列：OID、备注、启用。</div>
+            <div class="field-helper">仅勾选的 OID 参与本次测试（最多 30 个）；备注与分组只保存在本地页面，不随请求发送。分组：{{ oidGroupSummary || '暂无' }}。OID 导入支持列：OID、备注、启用、分组。</div>
 
             <div class="field-block operation-block">
               <label class="field-label">操作类型</label>
@@ -1208,7 +1280,12 @@ onMounted(() => {
           <button type="button" class="oid-picker-close" aria-label="关闭" @click="closeOidPicker">×</button>
         </header>
         <div class="oid-picker-toolbar">
-          <label class="search-box oid-picker-search"><span>⌕</span><input v-model="oidPickerSearch" type="search" placeholder="搜索 OID 或备注" /></label>
+          <label class="search-box oid-picker-search"><span>⌕</span><input v-model="oidPickerSearch" type="search" placeholder="搜索 OID、备注或分组" /></label>
+          <select v-model="oidPickerGroup" class="input oid-picker-group" aria-label="按分组筛选">
+            <option value="">全部分组</option>
+            <option v-for="name in oidGroupNames" :key="name" :value="name">{{ name }}</option>
+            <option v-if="hasUngroupedOids" value="__ungrouped__">未分组</option>
+          </select>
           <button type="button" class="icon-button" @click="selectAllFilteredPickerEntries">全选当前筛选</button>
           <button type="button" class="icon-button" @click="clearPickerSelection">清空选择</button>
           <span class="oid-picker-count">已选 {{ oidPickerSelectedCount }} / {{ oidEntries.length }}</span>
@@ -1219,6 +1296,7 @@ onMounted(() => {
             <input type="checkbox" :checked="oidPickerSelection.has(entry.id)" @change="toggleOidPickerEntry(entry.id)" />
             <code>{{ entry.oid || '(空)' }}</code>
             <span v-if="entry.note">{{ entry.note }}</span>
+            <span v-if="entry.group" class="oid-picker-group-tag">{{ entry.group }}</span>
           </label>
         </div>
         <footer class="oid-picker-footer">

@@ -68,7 +68,7 @@ describe('configStorage', () => {
 
     expect(parsed).toBeDefined()
     expect(parsed?.hostsText).toBe('192.0.2.1\n192.0.2.2')
-    expect(parsed?.oidEntries).toEqual([{ oid: '.1.3.6.1.2.1.1.1.0', note: 'sysDescr', enabled: false }])
+    expect(parsed?.oidEntries).toEqual([{ oid: '.1.3.6.1.2.1.1.1.0', note: 'sysDescr', enabled: false, group: '' }])
     expect(parsed?.version).toBe('3')
     expect(parsed?.operation).toBe('walk')
     expect(parsed?.port).toBe(65535)

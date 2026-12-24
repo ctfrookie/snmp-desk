@@ -274,6 +274,17 @@ td { height: 58px; padding: 8px 13px; border-top: 1px solid #f0f2f6; color: #536
 .oid-empty { padding: 14px 12px; color: #9aa4b6; font-size: 10px; line-height: 1.6; }
 .oid-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 24px; align-items: start; gap: 7px; padding: 8px 8px; border-top: 1px solid #eef1f6; }
 .oid-row:first-child { border-top: 0; }
+.oid-group + .oid-group .oid-group-header { border-top: 1px solid #e8edf5; }
+.oid-group-header { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; border: 0; background: #f2f5fb; color: #5b6b87; font-size: 10px; font-weight: 700; text-align: left; cursor: pointer; }
+.oid-group-header:hover { background: #eaf0fb; }
+.oid-group-caret { width: 10px; color: #8b98ad; font-size: 9px; }
+.oid-group-name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oid-group-count { margin-left: auto; color: #93a0b4; font-size: 9px; font-weight: 600; }
+.oid-group-input { color: #7b889c; }
+.oid-picker-group { min-width: 118px; min-height: 29px; padding: 4px 6px; font-size: 10.5px; }
+.oid-picker-group-tag { padding: 1px 6px; border-radius: 999px; background: #eef3ff; color: #5d74c4; font-size: 9px; font-weight: 600; }
+.oid-import-group { margin-top: 8px; }
+.oid-group-hint { display: flex; align-items: flex-end; }
 .oid-row.disabled .oid-fields { opacity: .55; }
 .oid-enabled { width: 14px; height: 14px; margin: 9px 0 0 2px; accent-color: #4268ef; cursor: pointer; }
 .oid-fields { display: grid; gap: 5px; min-width: 0; }

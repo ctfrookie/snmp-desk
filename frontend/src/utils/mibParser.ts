@@ -233,6 +233,6 @@ export function parseMib(text: string): MibEntry[] {
   return parseMibTexts([text])
 }
 
-export function mibEntriesToOidRows(entries: MibEntry[]) {
-  return entries.map((entry) => ({ oid: entry.oid, note: entry.note, enabled: true }))
+export function mibEntriesToOidRows(entries: MibEntry[], group = '') {
+  return entries.map((entry) => ({ oid: entry.oid, note: entry.note, enabled: true, group }))
 }

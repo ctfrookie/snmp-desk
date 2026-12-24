@@ -47,11 +47,12 @@ const MAX_HOSTS_TEXT_LENGTH = 4_000_000
 const MAX_OID_ENTRIES = 5000
 const MAX_OID_LENGTH = 256
 const MAX_NOTE_LENGTH = 256
+const MAX_GROUP_LENGTH = 64
 const MAX_FIELD_LENGTH = 128
 
 const DEFAULT_OID_ENTRIES: readonly OidEntry[] = [
-  { oid: '.1.3.6.1.2.1.1.1.0', note: 'sysDescr · 系统描述', enabled: true },
-  { oid: '.1.3.6.1.2.1.1.5.0', note: 'sysName · 设备名称', enabled: true },
+  { oid: '.1.3.6.1.2.1.1.1.0', note: 'sysDescr · 系统描述', enabled: true, group: '基础' },
+  { oid: '.1.3.6.1.2.1.1.5.0', note: 'sysName · 设备名称', enabled: true, group: '基础' },
 ]
 
 export function createDefaultConfig(): StoredConfig {
@@ -99,9 +100,10 @@ function sanitizeOidEntries(value: unknown, fallback: OidEntry[]): OidEntry[] {
     const record = item as Record<string, unknown>
     const oid = stringValue(record.oid, '', MAX_OID_LENGTH).trim()
     const note = stringValue(record.note, '', MAX_NOTE_LENGTH).trim()
+    const group = stringValue(record.group, '', MAX_GROUP_LENGTH).trim()
     const enabled = typeof record.enabled === 'boolean' ? record.enabled : true
     if (!oid && !note) continue
-    entries.push({ oid, note, enabled })
+    entries.push({ oid, note, enabled, group })
   }
   return entries
 }
