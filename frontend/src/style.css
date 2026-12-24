@@ -177,6 +177,10 @@ h2 { margin-top: 5px; color: #202c43; font: 700 16px/1.25 'Manrope', 'Segoe UI',
 table { width: 100%; border-collapse: collapse; text-align: left; }
 thead { background: #fafbfd; }
 th { height: 35px; padding: 0 13px; color: #8e99ab; font-size: 9px; font-weight: 600; white-space: nowrap; }
+.sort-header { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.sort-header:hover, .sort-header.active { color: #4866dd; }
+.sort-indicator { font-size: 10px; line-height: 1; opacity: .75; }
+.sort-header.active .sort-indicator { opacity: 1; }
 th:first-child, td:first-child { padding-left: 19px; }
 td { height: 58px; padding: 8px 13px; border-top: 1px solid #f0f2f6; color: #53617a; font-size: 10px; vertical-align: middle; }
 .target-name { display: flex; align-items: center; gap: 7px; color: #47556d; font: 10px var(--mono); white-space: nowrap; }

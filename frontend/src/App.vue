@@ -98,6 +98,7 @@ const trapBusy = ref(false)
 const selectedHistory = ref('')
 const errorMessage = ref('')
 const filterText = ref('')
+const statusSort = ref<'none' | 'success' | 'error'>('none')
 const pageSizeMode = ref<'10' | '50' | '100' | 'custom'>('50')
 const customPageSize = ref(20)
 const currentPage = ref(1)
@@ -143,8 +144,17 @@ const oidNotes = computed(() => {
 const progress = computed(() => job.value?.total ? Math.round((job.value.completed / job.value.total) * 100) : 0)
 const visibleResults = computed(() => {
   const search = filterText.value.trim().toLowerCase()
-  if (!search) return results.value
-  return results.value.filter((row) => [row.target, row.oid, row.value, row.error, row.type].some((value) => value?.toLowerCase().includes(search)))
+  const filtered = search
+    ? results.value.filter((row) => [row.target, row.oid, row.value, row.error, row.type].some((value) => value?.toLowerCase().includes(search)))
+    : results.value
+  if (statusSort.value === 'none') return filtered
+  const successFirst = statusSort.value === 'success'
+  return [...filtered].sort((a, b) => {
+    const aSuccess = a.status === 'success'
+    const bSuccess = b.status === 'success'
+    if (aSuccess === bSuccess) return 0
+    return aSuccess === successFirst ? -1 : 1
+  })
 })
 const effectivePageSize = computed(() => pageSizeMode.value === 'custom' ? normalizePageSize(customPageSize.value, 20) : Number(pageSizeMode.value))
 const resultPage = computed(() => paginate(visibleResults.value, currentPage.value, effectivePageSize.value))
@@ -191,7 +201,7 @@ const oidPickerRangeText = computed(() => {
 const isRunning = computed(() => busy.value && !!activeJobId.value)
 const pingTimeoutMs = computed(() => Math.min(5000, Math.max(250, Math.round(Number(timeoutMs.value) || 0) || 1000)))
 
-watch([filterText, effectivePageSize, results], () => { currentPage.value = 1 })
+watch([filterText, statusSort, effectivePageSize, results], () => { currentPage.value = 1 })
 watch([oidPickerSearch, oidPickerOpen], () => { oidPickerPage.value = 1 })
 watch(hosts, () => {
   if (!pinging.value) pingResults.value = []
@@ -788,6 +798,16 @@ function goToPage(page: number) {
   currentPage.value = Math.min(Math.max(1, page), resultPage.value.pageCount)
 }
 
+function cycleStatusSort() {
+  statusSort.value = statusSort.value === 'none' ? 'success' : statusSort.value === 'success' ? 'error' : 'none'
+}
+
+function statusSortLabel() {
+  if (statusSort.value === 'success') return '状态：成功在前'
+  if (statusSort.value === 'error') return '状态：错误在前'
+  return '状态：默认顺序'
+}
+
 function exportCSV() {
   const file = new Blob(['\ufeff', groupedResultsCSV(results.value)], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(file)
@@ -1136,7 +1156,7 @@ onMounted(() => {
             </details>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>目标设备</th><th>OID</th><th>类型 / 返回值</th><th>耗时</th><th>状态</th></tr></thead>
+                <thead><tr><th>目标设备</th><th>OID</th><th>类型 / 返回值</th><th>耗时</th><th><button type="button" class="sort-header" :class="{ active: statusSort !== 'none' }" :title="statusSortLabel() + '，点击切换'" :aria-label="statusSortLabel() + '，点击切换排序'" @click="cycleStatusSort">状态<span class="sort-indicator">{{ statusSort === 'success' ? '↑' : statusSort === 'error' ? '↓' : '↕' }}</span></button></th></tr></thead>
                 <tbody v-if="pagedResults.length">
                   <tr v-for="(row, index) in pagedResults" :key="`${row.target}-${row.oid}-${resultPage.start + index}`">
                     <td><span class="target-name"><span class="device-dot"></span>{{ row.target }}</span><small class="table-sub">SNMP {{ versionLabel(row.version) }}</small></td>
