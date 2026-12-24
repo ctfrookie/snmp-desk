@@ -257,6 +257,11 @@ td { height: 58px; padding: 8px 13px; border-top: 1px solid #f0f2f6; color: #536
 .table-sub, .empty-tip, .table-footer, .table-footer code { font-size: 9px; }
 .target-name, .oid-cell, .result-value, .error-value, .elapsed, .value-type { font-size: 10px; }
 
+/* Configuration persistence */
+.config-storage-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 7px 9px; border: 1px solid #e7ecf5; border-radius: 7px; background: #f8faff; color: #7e8aa0; font-size: 9.5px; line-height: 1.5; }
+.config-reset-button { flex: none; height: 25px; padding: 0 9px; border: 1px solid #e0e6f2; border-radius: 6px; background: #fff; color: #5c6b84; font-size: 9.5px; font-weight: 600; cursor: pointer; }
+.config-reset-button:hover { border-color: #bdc9f3; color: #4866dd; background: #fafbff; }
+
 /* OID list, target connectivity, and result pagination. */
 .oid-label-row { align-items: center; margin-bottom: 7px; }
 .oid-label-row > span { display: inline-flex; align-items: baseline; gap: 6px; }

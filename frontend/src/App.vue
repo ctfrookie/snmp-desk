@@ -6,6 +6,7 @@ import { groupedResultsCSV, groupedResultsRows } from './utils/groupedCsv'
 import { mibEntriesToOidRows, parseMibTexts } from './utils/mibParser'
 import { exportOidCSV, exportOidRows, isValidOid, mergeOidEntries, parseOidRows, parseOidText, type OidEntry } from './utils/oidList'
 import { normalizePageSize, paginate } from './utils/pagination'
+import { CONFIG_SCHEMA_VERSION, clearStoredConfig, createDefaultConfig, loadStoredConfig, saveStoredConfig, type StoredConfig } from './utils/configStorage'
 import { summarizeTargets, TARGET_STATE_LABELS } from './utils/targetSummary'
 
 type Operation = 'get' | 'getnext' | 'walk' | 'set'
@@ -195,6 +196,64 @@ watch([oidPickerSearch, oidPickerOpen], () => { oidPickerPage.value = 1 })
 watch(hosts, () => {
   if (!pinging.value) pingResults.value = []
 })
+
+function buildStoredConfig(): StoredConfig {
+  return {
+    schemaVersion: CONFIG_SCHEMA_VERSION,
+    hostsText: hostsText.value,
+    oidEntries: oidEntries.value.map(({ oid, note, enabled }) => ({ oid, note, enabled })),
+    version: version.value as StoredConfig['version'],
+    operation: operation.value,
+    port: port.value,
+    concurrency: concurrency.value,
+    timeoutMs: timeoutMs.value,
+    retries: retries.value,
+    walkLimit: walkLimit.value,
+    username: username.value,
+    securityLevel: securityLevel.value as StoredConfig['securityLevel'],
+    authProtocol: authProtocol.value,
+    privProtocol: privProtocol.value,
+    setType: setType.value,
+    trapBind: trapBind.value,
+    pageSizeMode: pageSizeMode.value,
+    customPageSize: customPageSize.value,
+  }
+}
+
+function applyStoredConfig(config: StoredConfig) {
+  hostsText.value = config.hostsText
+  oidEntries.value = config.oidEntries.map((entry) => createOidRow(entry.oid, entry.note, entry.enabled))
+  version.value = config.version
+  operation.value = config.operation
+  port.value = config.port
+  concurrency.value = config.concurrency
+  timeoutMs.value = config.timeoutMs
+  retries.value = config.retries
+  walkLimit.value = config.walkLimit
+  username.value = config.username
+  securityLevel.value = config.securityLevel
+  authProtocol.value = config.authProtocol
+  privProtocol.value = config.privProtocol
+  setType.value = config.setType
+  trapBind.value = config.trapBind
+  pageSizeMode.value = config.pageSizeMode
+  customPageSize.value = config.customPageSize
+}
+
+function resetStoredConfig() {
+  if (!window.confirm('确定清除已保存的配置并恢复默认值吗？当前填写的目标和 OID 会重置，community、口令、写入值和 Token 不受影响。')) return
+  clearStoredConfig()
+  applyStoredConfig(createDefaultConfig())
+  oidNotice.value = '已恢复默认配置。'
+}
+
+const storedConfig = loadStoredConfig()
+if (storedConfig) applyStoredConfig(storedConfig)
+watch(
+  [hostsText, oidEntries, version, operation, port, concurrency, timeoutMs, retries, walkLimit, username, securityLevel, authProtocol, privProtocol, setType, trapBind, pageSizeMode, customPageSize],
+  () => { saveStoredConfig(buildStoredConfig()) },
+  { deep: true },
+)
 
 function headers(json = false): HeadersInit {
   const result: Record<string, string> = {}
@@ -857,6 +916,11 @@ onMounted(() => {
             <div class="panel-title-row">
               <div><span class="step-label">01 / CONFIGURE</span><h2>测试配置</h2></div>
               <span class="panel-icon">⚙</span>
+            </div>
+
+            <div class="config-storage-row">
+              <span>目标、OID 列表与连接参数会自动保存在本机；community、口令、写入值和 Token 不会保存。</span>
+              <button type="button" class="config-reset-button" @click="resetStoredConfig">恢复默认配置</button>
             </div>
 
             <label class="field-label" for="targets">目标设备 <span class="field-count">{{ targetPreview ?? hosts.length }} 台</span></label>
